@@ -1,0 +1,90 @@
+name: orion-job
+
+# One bounded job, handed over from the Mac. This repo is PUBLIC and holds no private data —
+# that is the whole reason it exists: a public repo's Actions minutes are free, so a flyer render
+# never competes with the Mac's budget for compute (or its willingness to be awake).
+#
+# The brief is the ONLY input, and it is committed under jobs/inbox/ so `workflow_dispatch` can
+# name it by path. Everything that decides what a brief may contain lives in job/run.mjs; the Mac
+# runs the same file before dispatch, so a brief the runner refuses is refused before it travels.
+#
+# Two triggers, one runner:
+#   · workflow_dispatch  — the Mac pushes a brief, then `gh workflow run ... -f brief_file=...`
+#   · repository_dispatch type=orion-job — an API caller carrying {kind, brief_path, node}
+#
+# Cost note: few steps, no node_modules (job/run.mjs imports node builtins), and chromium is
+# installed only for the flyer kind. Keep runs short — the repo is public but minutes are time.
+
+on:
+  workflow_dispatch:
+    inputs:
+      kind:
+        description: "Handler kind (see job/run.mjs HANDLERS)"
+        required: true
+        type: string
+      brief_file:
+        description: "Path to a brief committed under jobs/inbox/"
+        required: true
+        type: string
+      node:
+        description: "Node label recorded in output.json"
+        required: false
+        default: gha
+        type: string
+  repository_dispatch:
+    types: [orion-job]
+
+concurrency:
+  group: orion-job-${{ github.run_id }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      # workflow_dispatch fills inputs.*; repository_dispatch leaves them empty and fills
+      # github.event.client_payload.*. One expression per field keeps the steps identical.
+      JOB_KIND: ${{ inputs.kind || github.event.client_payload.kind }}
+      JOB_BRIEF_FILE: ${{ inputs.brief_file || github.event.client_payload.brief_path }}
+      ORION_JOB_NODE: ${{ inputs.node || github.event.client_payload.node || 'gha' }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: oven-sh/setup-bun@v2
+
+      # Chromium is ~150 MB and only the flyer handler needs it. Installing it for an echo job
+      # would double the run time of the cheapest job in the system.
+      - name: Install chromium (flyer only)
+        if: ${{ inputs.kind == 'flyer' || github.event.client_payload.kind == 'flyer' }}
+        run: bunx playwright install --with-deps chromium
+
+      # A dispatch input is attacker-shaped until proven otherwise. Only a brief committed under
+      # jobs/inbox/ may be read, so a caller cannot point the runner at an arbitrary repo file.
+      - name: Validate brief path
+        run: |
+          case "$JOB_BRIEF_FILE" in
+            jobs/inbox/*.json) ;;
+            *) echo "brief_file must be jobs/inbox/<name>.json, got: $JOB_BRIEF_FILE"; exit 1 ;;
+          esac
+          test -f "$JOB_BRIEF_FILE"
+
+      - name: Run job
+        run: bun job/run.mjs --kind "$JOB_KIND" --brief "@$JOB_BRIEF_FILE" --out out
+
+      # always(): a failed render still leaves index.html and NEEDS_RENDER behind, and those are
+      # what makes the failure diagnosable without a second dispatch.
+      - name: Upload artifact
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: orion-job-output
+          path: out/
+          if-no-files-found: error
+
+      - name: Assert output.json exists
+        if: always()
+        run: test -f out/output.json
