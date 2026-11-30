@@ -1,0 +1,55 @@
+name: prune-briefs
+
+# Briefs accumulate by design: every dispatch commits one, because a brief committed under
+# jobs/inbox/ is the job's paper trail. Paper trails become litter on a schedule, so this
+# deletes them on a schedule too — 14 days is long enough to diagnose a failure, short enough
+# that the inbox stays readable. This repo is PUBLIC, so an old brief is also old published
+# content; removing it should not need a person to remember.
+
+on:
+  schedule:
+    - cron: "17 4 * * 1" # Mondays, 04:17 UTC — off the hour so it is not one more thing in the rush
+  workflow_dispatch:
+    inputs:
+      days:
+        description: "Keep briefs newer than this many days"
+        required: false
+        default: "14"
+        type: string
+
+permissions:
+  contents: write
+
+jobs:
+  prune:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Delete briefs older than the window
+        env:
+          DAYS: ${{ inputs.days || '14' }}
+        run: |
+          set -euo pipefail
+          kept=0; cut=0
+          cutoff=$(( $(date +%s) - DAYS*86400 ))
+          for f in jobs/inbox/*.json; do
+            [ -e "$f" ] || continue
+            # The filename carries the dispatch timestamp (YYYYMMDDHHMMSS-kind-id.json), so age
+            # is read from the name rather than from git's mtime — a shallow checkout has no
+            # reliable per-file history.
+            base=$(basename "$f")
+            ts=$(printf '%s' "$base" | sed -n 's/^\([0-9]\{14\}\)-.*/\1/p')
+            if [ -z "$ts" ]; then kept=$((kept+1)); continue; fi
+            epoch=$(date -u -d "${ts:0:4}-${ts:4:2}-${ts:6:2} ${ts:8:2}:${ts:10:2}:${ts:12:2}" +%s)
+            if [ "$epoch" -lt "$cutoff" ]; then rm -f "$f"; cut=$((cut+1)); else kept=$((kept+1)); fi
+          done
+          echo "pruned $cut brief(s), kept $kept (window ${DAYS}d)"
+          if [ "$cut" -gt 0 ]; then
+            git config user.name "orion-arm"
+            git config user.email "orion-arm@users.noreply.github.com"
+            git add -A jobs/inbox
+            git commit -m "chore(briefs): prune $cut brief(s) older than ${DAYS}d"
+            git push
+          fi
