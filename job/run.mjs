@@ -456,12 +456,17 @@ function main() {
 
   const rawBrief = opt("--brief");
   if (!rawBrief) throw new Error(errMsg(ERRORS.JOB_FLAG_REQUIRED, ["--brief"]));
-  const outDir = opt("--out");
-  if (!outDir) throw new Error(errMsg(ERRORS.JOB_FLAG_REQUIRED, ["--out"]));
+  const outDirArg = opt("--out");
+  if (!outDirArg) throw new Error(errMsg(ERRORS.JOB_FLAG_REQUIRED, ["--out"]));
 
   const started = Date.now();
   const brief = handler.validate(parseBrief(rawBrief));
-  mkdirSync(outDir, { recursive: true });
+  mkdirSync(outDirArg, { recursive: true });
+  // ABSOLUTE, always. Chromium is spawned with cwd=outDir, so a relative `--out out`
+  // turned `out/x.pdf` into `out/out/x.pdf` and the first cloud flyer died on
+  // "Failed to write file" (2026-11-30). A path handed to a child process must not
+  // depend on that child's cwd.
+  const outDir = resolve(outDirArg);
   handler.run(brief, outDir);
 
   const output = join(outDir, "output.json");
